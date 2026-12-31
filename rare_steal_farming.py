@@ -6,7 +6,6 @@ import keyboard
 import pytesseract
 import cv2
 import numpy as np
-from pathlib import Path
 import ctypes
 from ctypes import wintypes
 
@@ -18,9 +17,6 @@ user32.GetForegroundWindow.restype = wintypes.HWND
 pytesseract.pytesseract.tesseract_cmd = (
   r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 )
-
-BASE_DIR = Path(__file__).resolve().parent
-IMAGE_DIR = BASE_DIR / "images"
 
 NORMAL_ITEM = "ポーション"
 RARE_ITEM = "毒消し"
