@@ -1,0 +1,257 @@
+from capture import get_active_window, capture_window
+
+import time
+import pyautogui as pg
+import keyboard
+import pytesseract
+import cv2
+import numpy as np
+from pathlib import Path
+import ctypes
+from ctypes import wintypes
+
+user32 = ctypes.windll.user32
+user32.SetProcessDPIAware()
+user32.GetForegroundWindow.restype = wintypes.HWND
+
+# Tesseract本体のパス (標準的なインストール先)
+pytesseract.pytesseract.tesseract_cmd = (
+  r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+)
+
+BASE_DIR = Path(__file__).resolve().parent
+IMAGE_DIR = BASE_DIR / "images"
+
+NORMAL_ITEM = "ポーション"
+RARE_ITEM = "毒消し"
+
+# コマンド表示の固定座標
+COMMAND_REGION = (80, 595, 260, 720)
+# 盗むメッセージの固定座標
+MESSAGE_REGION = (205, 47, 1070, 94)
+
+# 各コマンド実行
+# たたかう
+ATTACK_KEYS = ("enter", "enter")
+# たたかう(ターゲット選択まで)
+HOLD_KEYS = ("enter",)
+# ぬすむ
+STEAL_KEYS = ("s", "enter", "enter")
+# リターン
+RETURN_KEYS = ("s", "s", "enter", "x", "a", "enter", "enter")
+
+START_WAIT = 5  # 開始までの猶予
+CHECK_INTERVAL = 0.1
+STOP_KEY = "f8" # 緊急停止キー
+ACTION_WAIT = 0.5 # コマンド入力待機時間
+KEY_INTERVAL = 0.20 # キー入力間隔
+RETURN_WAIT = 5.0 # バトル再開までの待機時間
+SUCCESS_MODE = "stop" # stop / kill
+
+
+# OCR設定
+SCALE = 2
+THRESHOLD = 170
+
+# =========================
+# 共通処理
+# =========================
+
+# 緊急停止処理
+def check_stop():
+  if keyboard.is_pressed(STOP_KEY):
+    raise KeyboardInterrupt
+
+# フォーカス監視処理
+def wait_for_focus(hwnd):
+  check_stop()
+
+  if get_active_window() == hwnd:
+    return
+
+  print("フォーカス喪失: 一時停止")
+
+  while get_active_window() != hwnd:
+    check_stop()
+    time.sleep(0.1)
+
+  print("フォーカス復帰: 再開")
+
+# =========================
+# 画面処理
+# =========================
+
+# OCR用の画像前処理
+def preprocess(image):
+  # グレースケール化
+  gray = cv2.cvtColor(
+    np.array(image.convert("RGB")),
+    cv2.COLOR_RGB2GRAY
+  )
+
+  # 画像を拡大
+  gray = cv2.resize(
+    gray,
+    None,
+    fx=SCALE,
+    fy=SCALE,
+    interpolation=cv2.INTER_CUBIC
+  )
+
+  # 白文字を黒文字に変換
+  _, binary = cv2.threshold(
+    gray,
+    THRESHOLD,
+    255,
+    cv2.THRESH_BINARY_INV
+  )
+
+  return binary
+
+# =========================
+# 戦闘処理
+# =========================
+def is_command_ready(screenshot):
+  cropped = screenshot.crop(COMMAND_REGION)
+  binary = preprocess(cropped)
+
+  text = pytesseract.image_to_string(
+    binary,
+    lang="jpn",
+    config="--psm 6"
+  )
+
+  text = "".join(text.split())
+
+  commands = (
+    "たたかう",
+    "ぬすむ",
+    "じくう",
+    "アイテム"
+  )
+
+  return all(cmd in text for cmd in commands)
+
+# コマンドが表示されるまで待機
+def wait_for_command(hwnd):
+  while True:
+    wait_for_focus(hwnd)
+    screenshot = capture_window(hwnd)
+
+    if is_command_ready(screenshot):
+      return
+
+    time.sleep(CHECK_INTERVAL)
+
+# 指定されたコマンドを実行
+def execute_keys(hwnd, keys):
+  check_stop()
+  time.sleep(ACTION_WAIT)
+
+  # コマンド受付待機
+  wait_for_command(hwnd)
+
+  for key in keys:
+    check_stop()
+
+    if get_active_window() != hwnd:
+      raise RuntimeError("キー入力中にフォーカス喪失")
+
+    pg.press(key)
+    time.sleep(KEY_INTERVAL)
+
+# =========================
+# メイン処理
+# =========================
+def main():
+  global hwnd
+  steal_pending = False
+  return_pending = False
+  start_time = time.monotonic()
+
+  try:
+    print(f"{START_WAIT}秒後に開始します")
+    print(f"緊急停止: {STOP_KEY.upper()}キー")
+    time.sleep(START_WAIT)
+
+    hwnd = get_active_window()
+    last_text = ""
+    print("OCR監視開始 (F8で終了)")
+
+    while True:
+      wait_for_focus(hwnd)
+      # ゲーム画面キャプチャ
+      screenshot = capture_window(hwnd)
+
+      # 「ぬすむ」の実行待機
+      if not steal_pending:
+        # コマンドが表示されたら「ぬすむ」を実行
+        print("[START] ぬすむ実行待機")
+        execute_keys(hwnd, STEAL_KEYS)
+        steal_pending = True
+        continue
+
+      # メッセージ部分切り抜き
+      cropped = screenshot.crop(MESSAGE_REGION)
+
+      # OCR用前処理
+      binary = preprocess(cropped)
+
+      # 文字認識
+      text = pytesseract.image_to_string(
+        binary,
+        lang="jpn",
+        config="--psm 7"
+      )
+
+      text = "".join(text.split())
+
+      # 認識結果が変化した場合のみ出力
+      if text and text != last_text:
+        # リターン発動待ち
+        if return_pending:
+          if text == "リターン":
+            print("[RETURN] リターン実行", flush=True)
+            return_pending = False
+            # リターンによる戦闘再開待機
+            time.sleep(RETURN_WAIT)
+            # 「ぬすむ」フラグをリセット
+            steal_pending = False
+
+        # レア盗み成功
+        if text == f"{RARE_ITEM}を盗んだ":
+          print("[SUCCESS] レア盗み成功", flush=True)
+
+          if SUCCESS_MODE == "stop":
+            execute_keys(hwnd, HOLD_KEYS)
+            print("[STOP] ターゲット選択状態で終了", flush=True)
+            break
+
+        # 通常盗み成功
+        elif text == f"{NORMAL_ITEM}を盗んだ":
+          print("[NORMAL] リターン選択", flush=True)
+          execute_keys(hwnd, RETURN_KEYS)
+          return_pending = True
+
+        # 盗み失敗
+        elif text == "盗みそこなった":
+          print("[RETRY] 次の盗み入力待機", flush=True)
+          steal_pending = False
+
+      last_text = text
+
+  except KeyboardInterrupt:
+    print("手動停止しました")
+
+  except pg.FailSafeException:
+    print("緊急停止しました")
+
+  except RuntimeError as e:
+    print(f"緊急停止: {e}")
+
+  finally:
+    elapsed = time.monotonic() - start_time
+
+
+if __name__ == "__main__":
+  main()
