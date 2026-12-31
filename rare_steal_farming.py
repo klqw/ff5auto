@@ -5,21 +5,49 @@ import pyautogui as pg
 import keyboard
 import pytesseract
 import cv2
+import json
 import numpy as np
-import ctypes
-from ctypes import wintypes
+import argparse
+from pathlib import Path
 
-user32 = ctypes.windll.user32
-user32.SetProcessDPIAware()
-user32.GetForegroundWindow.restype = wintypes.HWND
+# =========================
+# 設定
+# =========================
+
+# JSONファイルのパス
+BASE_DIR = Path(__file__).resolve().parent
+STEAL_ITEMS_FILE = BASE_DIR / "steal_items.json"
+
+# 盗みアイテム情報の読み込み
+def load_steal_items(monster_name):
+  with STEAL_ITEMS_FILE.open("r", encoding="utf-8") as f:
+    data = json.load(f)
+
+  if monster_name not in data:
+    raise RuntimeError(f"未登録のモンスター: {monster_name}")
+
+  print(data[monster_name])
+  return data[monster_name]
+
+# 引数設定
+parser = argparse.ArgumentParser(
+  description="FF5PR レア盗み自動化ツール"
+)
+parser.add_argument(
+  "monster",
+  help="対象モンスター名"
+)
+args = parser.parse_args()
+
+# 引数から該当モンスターの盗み情報を設定
+items = load_steal_items(args.monster)
+NORMAL_ITEM = items["normal"]
+RARE_ITEM = items["rare"]
 
 # Tesseract本体のパス (標準的なインストール先)
 pytesseract.pytesseract.tesseract_cmd = (
   r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 )
-
-NORMAL_ITEM = "ポーション"
-RARE_ITEM = "毒消し"
 
 # コマンド表示の固定座標
 COMMAND_REGION = (80, 595, 260, 720)
