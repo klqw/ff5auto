@@ -6,17 +6,20 @@ import keyboard
 import pytesseract
 import cv2
 import json
+import csv
 import numpy as np
 import argparse
 from pathlib import Path
+from datetime import datetime
 
 # =========================
 # 設定
 # =========================
 
-# JSONファイルのパス
+# ファイルのパス
 BASE_DIR = Path(__file__).resolve().parent
-STEAL_ITEMS_FILE = BASE_DIR / "steal_items.json"
+STEAL_ITEMS_FILE = BASE_DIR / "steal_items.json"  # 盗みデータ用
+STATS_FILE = BASE_DIR / "steal_stats.csv" # 統計保存用
 
 # 盗みアイテム情報の読み込み
 def load_steal_items(monster_name):
@@ -39,6 +42,33 @@ def str_to_bool(value):
   raise argparse.ArgumentTypeError(
     "true / false / on / off を指定してください"
   )
+
+# 統計の保存
+def save_steal_stats(monster_name, steal_count, normal_count, fail_count, return_count, elapsed):
+  new_file = (
+    not STATS_FILE.exists()
+    or STATS_FILE.stat().st_size == 0
+  )
+
+  with STATS_FILE.open("a", encoding="utf-8-sig", newline="") as f:
+    writer = csv.writer(f)
+
+    # ファイルが存在しない or ファイルの中身が空の場合、先頭にヘッダーを追加
+    if new_file:
+      writer.writerow([
+        "datetime", "monster", "attempts", "normal", "failure", "rare", "returns", "elapsed_seconds"
+      ])
+
+    writer.writerow([
+      datetime.now().isoformat(timespec="seconds"),
+      monster_name,
+      steal_count,
+      normal_count,
+      fail_count,
+      1,
+      return_count,
+      round(elapsed, 2)
+    ])
 
 # 引数設定
 parser = argparse.ArgumentParser(
@@ -240,6 +270,10 @@ def main():
   global hwnd
   steal_pending = False
   return_pending = False
+  steal_count = 0
+  normal_count = 0
+  fail_count = 0
+  return_count = 0
   start_time = time.monotonic()
 
   try:
@@ -300,7 +334,8 @@ def main():
         # リターン発動待ち
         if return_pending:
           if text == "リターン":
-            print("[RETURN] リターン実行", flush=True)
+            return_count += 1
+            print(f"[RETURN] リターン実行 ({return_count}回目)", flush=True)
             return_pending = False
             # リターンによる戦闘再開待機
             time.sleep(RETURN_WAIT)
@@ -309,7 +344,17 @@ def main():
 
         # レア盗み成功
         if text in RARE_MESSAGES:
-          print("[SUCCESS] レア盗み成功", flush=True)
+          steal_count += 1
+          print(f"[SUCCESS] レア盗み成功 (試行: {steal_count}回)", flush=True)
+
+          save_steal_stats(
+            args.monster,
+            steal_count,
+            normal_count,
+            fail_count,
+            return_count,
+            time.monotonic() - start_time
+          )
 
           if SUCCESS_MODE == "stop":
             execute_keys(hwnd, HOLD_KEYS)
@@ -318,13 +363,23 @@ def main():
 
         # 通常盗み成功
         elif text in NORMAL_MESSAGES:
-          print("[NORMAL] リターン選択", flush=True)
+          steal_count += 1
+          normal_count += 1
+          print(f"[NORMAL] リターン選択 (試行: {steal_count}回)", flush=True)
           execute_keys(hwnd, RETURN_KEYS)
           return_pending = True
 
+        # 盗み誤認識対策
+        elif text.endswith("を盗んだ"):
+          print(f"[WARN] 未登録の盗み結果: {text}", flush=True)
+          execute_keys(hwnd, HOLD_KEYS)
+          break
+
         # 盗み失敗
         elif text == "盗みそこなった":
-          print("[RETRY] 次の盗み入力待機", flush=True)
+          steal_count += 1
+          fail_count += 1
+          print(f"[RETRY] 次の盗み入力待機 (試行: {steal_count}回)", flush=True)
           steal_pending = False
 
       last_text = text
@@ -340,7 +395,11 @@ def main():
 
   finally:
     elapsed = time.monotonic() - start_time
-
+    print("--------------------")
+    print(f"盗み試行回数: {steal_count}")
+    print(f"リターン使用回数: {return_count}")
+    print(f"経過時間: {elapsed / 60:.1f}分")
+    print("--------------------")
 
 if __name__ == "__main__":
   main()

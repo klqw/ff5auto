@@ -229,3 +229,6 @@ debug/
 
 # Test
 test_psm.py
+
+# Stats
+steal_stats.csv
