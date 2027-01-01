@@ -29,6 +29,17 @@ def load_steal_items(monster_name):
   print(data[monster_name])
   return data[monster_name]
 
+# 文字列 -> 真偽値への変換
+def str_to_bool(value):
+  value = value.lower()
+  if value in ("true", "on"):
+    return True
+  if value in ("false", "off"):
+    return False
+  raise argparse.ArgumentTypeError(
+    "true / false / on / off を指定してください"
+  )
+
 # 引数設定
 parser = argparse.ArgumentParser(
   description="FF5PR レア盗み自動化ツール"
@@ -37,12 +48,49 @@ parser.add_argument(
   "monster",
   help="対象モンスター名"
 )
+parser.add_argument(
+  "--debug",
+  type=str_to_bool,
+  default=False,
+  help="デバッグモード (true/false/on/off)"
+)
 args = parser.parse_args()
 
 # 引数から該当モンスターの盗み情報を設定
 items = load_steal_items(args.monster)
 NORMAL_ITEM = items["normal"]
 RARE_ITEM = items["rare"]
+
+# 盗み成功メッセージを生成
+OCR_TRANSLATION = str.maketrans(
+  "パピプペポぱぴぷぺぽ",
+  "バビブベボばびぶべぼ"
+)
+def make_steal_messages(item, aliases):
+  if item is None:
+    return set()
+
+  names = {item, *aliases}
+  names.update(
+    name.translate(OCR_TRANSLATION)
+    for name in list(names)
+  )
+
+  return {
+    f"{name}を盗んだ"
+    for name in names
+  }
+
+NORMAL_MESSAGES = make_steal_messages(
+  items["normal"],
+  items.get("normal_aliases", [])
+)
+
+RARE_MESSAGES = make_steal_messages(
+  items["rare"],
+  items.get("rare_aliases", [])
+)
+
 
 # Tesseract本体のパス (標準的なインストール先)
 pytesseract.pytesseract.tesseract_cmd = (
@@ -64,13 +112,14 @@ STEAL_KEYS = ("s", "enter", "enter")
 # リターン
 RETURN_KEYS = ("s", "s", "enter", "x", "a", "enter", "enter")
 
-START_WAIT = 5  # 開始までの猶予
-CHECK_INTERVAL = 0.1
-STOP_KEY = "f8" # 緊急停止キー
-ACTION_WAIT = 0.5 # コマンド入力待機時間
-KEY_INTERVAL = 0.20 # キー入力間隔
-RETURN_WAIT = 5.0 # バトル再開までの待機時間
-SUCCESS_MODE = "stop" # stop / kill
+START_WAIT = 5          # 開始までの猶予
+CHECK_INTERVAL = 0.1    # コマンド表示待機
+STOP_KEY = "f8"         # 緊急停止キー
+ACTION_WAIT = 0.5       # コマンド入力待機時間
+KEY_INTERVAL = 0.20     # キー入力間隔
+RETURN_WAIT = 5.0       # バトル再開までの待機時間
+SUCCESS_MODE = "stop"   # stop / kill
+DEBUG = args.debug      # デバッグモード
 
 
 # OCR設定
@@ -225,9 +274,25 @@ def main():
       text = pytesseract.image_to_string(
         binary,
         lang="jpn",
-        config="--psm 7"
+        config="--psm 11"
       )
 
+      # デバッグ処理
+      if DEBUG:
+        print(f"[OCR RAW] {text!r}", flush=True)
+
+      if DEBUG and not text.strip():
+        debug_dir = BASE_DIR / "debug"
+        debug_dir.mkdir(exist_ok=True)
+        timestamp = time.time_ns()
+        cropped.save(debug_dir / f"raw_{timestamp}.png")
+        cv2.imwrite(
+          str(debug_dir / f"binary_{timestamp}.png"),
+          binary
+        )
+        print("[DEBUG] 画像保存完了", flush=True)
+
+      # 空白・改行除去
       text = "".join(text.split())
 
       # 認識結果が変化した場合のみ出力
@@ -243,7 +308,7 @@ def main():
             steal_pending = False
 
         # レア盗み成功
-        if text == f"{RARE_ITEM}を盗んだ":
+        if text in RARE_MESSAGES:
           print("[SUCCESS] レア盗み成功", flush=True)
 
           if SUCCESS_MODE == "stop":
@@ -252,7 +317,7 @@ def main():
             break
 
         # 通常盗み成功
-        elif text == f"{NORMAL_ITEM}を盗んだ":
+        elif text in NORMAL_MESSAGES:
           print("[NORMAL] リターン選択", flush=True)
           execute_keys(hwnd, RETURN_KEYS)
           return_pending = True
